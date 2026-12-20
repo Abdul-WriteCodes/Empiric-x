@@ -1,1 +1,1202 @@
+# Bootstrap EmpiricX v2 (phase 1) into this repo. Run it ONCE, then delete this file.
+#
+# How to run (works from a phone browser):
+#   1. Repo > Actions tab > "Bootstrap EmpiricX v2" > Run workflow.
+#   2. Optional: paste your D1 database ID (Cloudflare > D1 > empiricx-db) so wrangler.jsonc is ready.
+#   3. When it finishes, the project files are committed to this branch in the right folders.
+#   4. Delete .github/workflows/bootstrap.yml (GitHub does not let a workflow delete itself).
+name: Bootstrap EmpiricX v2
 
+on:
+  workflow_dispatch:
+    inputs:
+      database_id:
+        description: "D1 database ID for empiricx-db (optional, you can edit wrangler.jsonc later)"
+        required: false
+        default: ""
+        type: string
+      overwrite:
+        description: "Replace the project files even if this repo already has a package.json"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bootstrap-empiricx
+  cancel-in-progress: false
+
+jobs:
+  bootstrap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v4
+
+      - name: Stop if the project already exists
+        env:
+          OVERWRITE: ${{ inputs.overwrite }}
+        run: |
+          if [ -f package.json ] && [ "$OVERWRITE" != "true" ]; then
+            echo "::error::package.json already exists, so this repo is already bootstrapped. Re-run with 'overwrite' ticked only if you want to replace the project files."
+            exit 1
+          fi
+
+      - name: Write project files
+        run: |
+          set -euo pipefail
+          write() { mkdir -p "$(dirname "$1")"; cat > "$1"; }
+          write '.gitignore' <<'__EMPIRICX_EOF__'
+          node_modules/
+          .next/
+          .open-next/
+          .wrangler/
+          .dev.vars
+          *.tsbuildinfo
+          cloudflare-env.d.ts
+          __EMPIRICX_EOF__
+          write 'README.md' <<'__EMPIRICX_EOF__'
+          # EmpiricX — Research Intelligence
+
+          Upload academic papers, get a comparable table of methodology, variables, findings and limitations, then a cross-paper synthesis. Next.js 15 + TypeScript on Cloudflare Workers with a Cloudflare D1 database.
+
+          Live at **https://empiricx.8p8.dev**
+
+          This is version 2, a ground-up rebuild of the Streamlit prototype. It uses the same stack and auth design as Hevalx.
+
+          ## Release status
+
+          | Phase | What | Status |
+          |---|---|---|
+          | 1 | Project foundation, email + password accounts, landing page, signed-in shell | **This release** |
+          | 2 | Credit ledger (reserve, then commit or refund), free trial after email verification, Resend email (verify + reset) | Next |
+          | 3 | Paper upload, in-browser PDF/DOCX parsing, GPT-4o extraction, results table, saved projects | Planned |
+          | 4 | Cross-paper synthesis, exports (Excel, Word, CSV, JSON, LaTeX) built in the browser | Planned |
+          | 5 | Flutterwave credit packs | Planned |
+          | 6 | Admin dashboard, landing-page content, SEO | Planned |
+
+          ## How login works
+
+          - `POST /api/auth/register`, `/login`, `/logout`, `GET /api/auth/me`
+          - Passwords: PBKDF2-SHA256, 100,000 iterations (the Workers maximum), random salt per user.
+          - Sessions: a random token; only its SHA-256 hash is stored in D1. The browser holds it in an `HttpOnly`, `Secure`, `SameSite=Lax` cookie (`ex_session`) for 30 days.
+          - 5 failed logins for the same email + network lock that pair out for 15 minutes. Sign-ups are limited per network.
+          - Write requests from other websites are rejected (Origin check).
+          - No secrets are needed in this release.
+
+          ## Deploy from your phone (GitHub + Cloudflare)
+
+          1. Create a D1 database named `empiricx-db` (Cloudflare dashboard, *Storage & Databases, D1*) and copy its Database ID.
+             Put it in `wrangler.jsonc` (`database_id`). The deploy fails until the placeholder is replaced.
+          2. *Workers & Pages, Create, Import a repository*, pick this repo.
+             - Worker name: `empiricx` (must match `name` in `wrangler.jsonc`)
+             - Build command: `npm run build:cloudflare`
+             - Deploy command: `npx wrangler d1 migrations apply DB --remote && npx wrangler deploy`
+          3. Deploy. This creates the tables and attaches `empiricx.8p8.dev` automatically.
+          4. Open https://empiricx.8p8.dev and create your account.
+
+          If the migration step fails with a permissions error, change the deploy command to `npx wrangler deploy`, open
+          *D1, empiricx-db, Console*, paste `migrations/0001_init.sql` and run it once.
+          If the domain step fails, delete any old `empiricx` DNS record for 8p8.dev and redeploy.
+
+          ## Local development
+
+          Node 20.9+.
+
+          ```bash
+          npm install
+          npm run db:migrate:local
+          npm run dev
+          ```
+
+          `npm run preview` builds and runs it in the real Workers runtime.
+          __EMPIRICX_EOF__
+          write 'migrations/0001_init.sql' <<'__EMPIRICX_EOF__'
+          -- EmpiricX migration 0001: accounts, sessions, abuse limits, event log.
+          -- EmpiricX has its own D1 database, so table names are plain. Safe to re-run.
+
+          CREATE TABLE IF NOT EXISTS users (
+            id TEXT PRIMARY KEY NOT NULL,
+            email TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+          );
+
+          -- Only a SHA-256 hash of the session token is stored, never the token itself.
+          CREATE TABLE IF NOT EXISTS sessions (
+            token_hash TEXT PRIMARY KEY NOT NULL,
+            user_id TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+          );
+          CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+          CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
+
+          -- Failed-login counter used to slow down password guessing.
+          CREATE TABLE IF NOT EXISTS login_attempts (
+            key TEXT PRIMARY KEY NOT NULL,
+            failures INTEGER NOT NULL,
+            window_start TEXT NOT NULL
+          );
+
+          -- Simple fixed-window counters (sign-ups per network now; emails and AI calls later).
+          CREATE TABLE IF NOT EXISTS rate_limits (
+            key TEXT PRIMARY KEY NOT NULL,
+            hits INTEGER NOT NULL,
+            window_start TEXT NOT NULL
+          );
+
+          -- Product events that no other table records (logins now; paywall hits later). Feeds the admin dashboard.
+          CREATE TABLE IF NOT EXISTS events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            detail TEXT,
+            created_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_events_name_time ON events(name, created_at);
+          CREATE INDEX IF NOT EXISTS idx_events_user ON events(user_id, created_at DESC);
+          __EMPIRICX_EOF__
+          write 'next.config.ts' <<'__EMPIRICX_EOF__'
+          import type { NextConfig } from 'next';
+          import { initOpenNextCloudflareForDev } from '@opennextjs/cloudflare';
+
+          const nextConfig: NextConfig = { reactStrictMode: true };
+          export default nextConfig;
+
+          initOpenNextCloudflareForDev();
+          __EMPIRICX_EOF__
+          write 'open-next.config.ts' <<'__EMPIRICX_EOF__'
+          import { defineCloudflareConfig } from '@opennextjs/cloudflare';
+
+          export default defineCloudflareConfig();
+          __EMPIRICX_EOF__
+          write 'package.json' <<'__EMPIRICX_EOF__'
+          {
+            "name": "empiricx",
+            "version": "2.0.0",
+            "private": true,
+            "scripts": {
+              "dev": "next dev",
+              "build": "next build",
+              "start": "next start",
+              "lint": "tsc --noEmit",
+              "preview": "opennextjs-cloudflare build && wrangler dev",
+              "deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy",
+              "upload": "opennextjs-cloudflare build && opennextjs-cloudflare upload",
+              "cf-typegen": "wrangler types --env-interface CloudflareEnv cloudflare-env.d.ts",
+              "db:migrate:local": "wrangler d1 migrations apply DB --local",
+              "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
+              "build:cloudflare": "opennextjs-cloudflare build"
+            },
+            "dependencies": {
+              "@opennextjs/cloudflare": "^1.20.19",
+              "lucide-react": "^0.468.0",
+              "next": "^15.5.29",
+              "react": "^19.0.0",
+              "react-dom": "^19.0.0"
+            },
+            "devDependencies": {
+              "@types/node": "^22.10.5",
+              "@types/react": "^19.0.7",
+              "@types/react-dom": "^19.0.3",
+              "typescript": "^5.7.3",
+              "wrangler": "^4.68.0"
+            }
+          }
+          __EMPIRICX_EOF__
+          write 'tsconfig.json' <<'__EMPIRICX_EOF__'
+          {"compilerOptions":{"target":"ES2017","lib":["dom","dom.iterable","esnext"],"allowJs":false,"skipLibCheck":true,"strict":true,"noEmit":true,"esModuleInterop":true,"module":"esnext","moduleResolution":"bundler","resolveJsonModule":true,"isolatedModules":true,"jsx":"preserve","incremental":true,"plugins":[{"name":"next"}],"paths":{"@/*":["./src/*"]}},"include":["next-env.d.ts","**/*.ts","**/*.tsx",".next/types/**/*.ts"],"exclude":["node_modules"]}
+          __EMPIRICX_EOF__
+          write 'wrangler.jsonc' <<'__EMPIRICX_EOF__'
+          {
+            "$schema": "./node_modules/wrangler/config-schema.json",
+            "name": "empiricx",
+            "main": ".open-next/worker.js",
+            "compatibility_date": "2026-11-27",
+            "compatibility_flags": ["nodejs_compat"],
+            // Serve only from empiricx.8p8.dev so Google never sees a duplicate copy on *.workers.dev.
+            "workers_dev": false,
+            "preview_urls": false,
+            "assets": {
+              "directory": ".open-next/assets",
+              "binding": "ASSETS"
+            },
+            "routes": [
+              { "pattern": "empiricx.8p8.dev", "custom_domain": true }
+            ],
+            // EmpiricX has its OWN D1 database (not shared with Hevalx or Cooked).
+            // Create it once (Cloudflare dashboard > Storage & Databases > D1 > Create, name: empiricx-db)
+            // and paste its Database ID below.
+            "d1_databases": [
+              {
+                "binding": "DB",
+                "database_name": "empiricx-db",
+                "database_id": "REPLACE_WITH_YOUR_EMPIRICX_D1_DATABASE_ID",
+                "migrations_dir": "migrations"
+              }
+            ],
+            "observability": { "enabled": true }
+          }
+          __EMPIRICX_EOF__
+          write 'src/app/api/auth/login/route.ts' <<'__EMPIRICX_EOF__'
+          import { NextResponse } from 'next/server';
+          import { getAppEnv } from '@/lib/cloudflare';
+          import {
+            assertSameOrigin, clearFailures, createSession, errorResponse, fail, isThrottled,
+            normalizeEmail, recordFailure, sessionCookie, throttleKey, verifyPassword,
+          } from '@/lib/auth';
+          import { track } from '@/lib/events';
+
+          export const dynamic = 'force-dynamic';
+
+          export async function POST(request: Request) {
+            try {
+              assertSameOrigin(request);
+              const body = (await request.json().catch(() => null)) as { email?: unknown; password?: unknown } | null;
+              const email = normalizeEmail(body?.email);
+              const password = typeof body?.password === 'string' ? body.password : '';
+              if (!email || !password || password.length > 128) return fail('Incorrect email or password.', 401);
+
+              const env = getAppEnv();
+              const key = throttleKey(request, email);
+              if (await isThrottled(env, key)) return fail('Too many failed attempts. Please wait 15 minutes and try again.', 429);
+
+              const user = await env.DB.prepare('SELECT id, password_hash FROM users WHERE email = ?')
+                .bind(email)
+                .first<{ id: string; password_hash: string }>();
+              const ok = await verifyPassword(password, user?.password_hash ?? null);
+              if (!user || !ok) {
+                await recordFailure(env, key);
+                return fail('Incorrect email or password.', 401);
+              }
+
+              await clearFailures(env, key);
+              await track(env, user.id, 'login');
+              const { token, expires } = await createSession(env, user.id);
+              const res = NextResponse.json({ user: { email } });
+              res.headers.append('set-cookie', sessionCookie(request, token, expires));
+              return res;
+            } catch (error) {
+              return errorResponse(error);
+            }
+          }
+          __EMPIRICX_EOF__
+          write 'src/app/api/auth/logout/route.ts' <<'__EMPIRICX_EOF__'
+          import { NextResponse } from 'next/server';
+          import { getAppEnv } from '@/lib/cloudflare';
+          import { assertSameOrigin, clearedCookie, destroySession, errorResponse } from '@/lib/auth';
+
+          export const dynamic = 'force-dynamic';
+
+          export async function POST(request: Request) {
+            try {
+              assertSameOrigin(request);
+              await destroySession(request, getAppEnv());
+              const res = NextResponse.json({ ok: true });
+              res.headers.append('set-cookie', clearedCookie(request));
+              return res;
+            } catch (error) {
+              return errorResponse(error);
+            }
+          }
+          __EMPIRICX_EOF__
+          write 'src/app/api/auth/me/route.ts' <<'__EMPIRICX_EOF__'
+          import { NextResponse } from 'next/server';
+          import { getAppEnv } from '@/lib/cloudflare';
+          import { errorResponse, requireUser } from '@/lib/auth';
+
+          export const dynamic = 'force-dynamic';
+
+          export async function GET(request: Request) {
+            try {
+              const user = await requireUser(request, getAppEnv());
+              return NextResponse.json({ user: { email: user.email } }, { headers: { 'cache-control': 'no-store' } });
+            } catch (error) {
+              return errorResponse(error);
+            }
+          }
+          __EMPIRICX_EOF__
+          write 'src/app/api/auth/register/route.ts' <<'__EMPIRICX_EOF__'
+          import { NextResponse } from 'next/server';
+          import { getAppEnv } from '@/lib/cloudflare';
+          import {
+            assertSameOrigin, createSession, errorResponse, fail, hashPassword,
+            normalizeEmail, passwordProblem, sessionCookie,
+          } from '@/lib/auth';
+          import { clientIp, rateLimit } from '@/lib/ratelimit';
+
+          export const dynamic = 'force-dynamic';
+
+          export async function POST(request: Request) {
+            try {
+              assertSameOrigin(request);
+              const body = (await request.json().catch(() => null)) as { email?: unknown; password?: unknown } | null;
+              const email = normalizeEmail(body?.email);
+              const password = typeof body?.password === 'string' ? body.password : '';
+              if (!email) return fail('Enter a valid email address.', 400);
+              const problem = passwordProblem(password);
+              if (problem) return fail(problem, 400);
+
+              const env = getAppEnv();
+              // Generous on purpose: many phones share one network address. The real defence against fake accounts is
+              // that free trial credits will only be granted after the email is verified (next release).
+              if (!(await rateLimit(env, `signup:${clientIp(request)}`, 10, 3_600_000))) {
+                return fail('Too many sign-ups from this network. Please try again in an hour.', 429);
+              }
+
+              const exists = await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(email).first();
+              if (exists) return fail('An account with this email already exists. Try signing in.', 409);
+
+              const id = crypto.randomUUID();
+              try {
+                await env.DB.prepare('INSERT INTO users (id, email, password_hash) VALUES (?, ?, ?)')
+                  .bind(id, email, await hashPassword(password))
+                  .run();
+              } catch {
+                // lost a race with another signup for the same email (UNIQUE constraint)
+                return fail('An account with this email already exists. Try signing in.', 409);
+              }
+
+              const { token, expires } = await createSession(env, id);
+              const res = NextResponse.json({ user: { email } }, { status: 201 });
+              res.headers.append('set-cookie', sessionCookie(request, token, expires));
+              return res;
+            } catch (error) {
+              return errorResponse(error);
+            }
+          }
+          __EMPIRICX_EOF__
+          write 'src/app/app/layout.tsx' <<'__EMPIRICX_EOF__'
+          import type { Metadata } from 'next';
+          import AuthGate from '@/components/AuthGate';
+
+          // The signed-in app is private: keep it out of search results.
+          export const metadata: Metadata = {
+            title: 'Workspace',
+            robots: { index: false, follow: false },
+          };
+
+          // Everything under /app requires sign-in. The public landing page lives outside this layout.
+          export default function AppLayout({ children }: { children: React.ReactNode }) {
+            return <AuthGate>{children}</AuthGate>;
+          }
+          __EMPIRICX_EOF__
+          write 'src/app/app/page.tsx' <<'__EMPIRICX_EOF__'
+          'use client';
+          import { useAuth } from '@/components/AuthGate';
+          import BrandMark from '@/components/BrandMark';
+
+          export default function Workspace() {
+            const { email, signOut } = useAuth();
+            return (
+              <>
+                <header className="app-top">
+                  <a className="brand" href="/app"><BrandMark />EmpiricX</a>
+                  <div className="app-user">
+                    <span title={email}>{email}</span>
+                    <button type="button" className="link-btn" onClick={signOut}>Sign out</button>
+                  </div>
+                </header>
+                <main className="app-main">
+                  <h1>Your research workspace</h1>
+                  <p>Your account is ready. Uploading papers and building your comparison table arrives in the next release.</p>
+                  <div className="empty-card">No papers yet.</div>
+                </main>
+              </>
+            );
+          }
+          __EMPIRICX_EOF__
+          write 'src/app/globals.css' <<'__EMPIRICX_EOF__'
+          :root{
+            --bg:#f6f7fb; --card:#ffffff; --ink:#1c2038; --muted:#5a6079; --line:#dfe2ec;
+            --violet:#5b3fd0; --violet-dark:#4630ab; --violet-soft:#ece8fb; --gold:#b07d12;
+            --danger:#b3261e; --danger-soft:#fdeceb; --ok:#1f6f4a; --ok-soft:#e5f4ec;
+            --serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
+            --sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;
+          }
+          *{box-sizing:border-box}
+          html,body{margin:0;padding:0}
+          html{color-scheme:light;-webkit-text-size-adjust:100%}
+          body{background:var(--bg);color:var(--ink);font:16px/1.55 var(--sans);-webkit-font-smoothing:antialiased}
+          a{color:var(--violet)}
+          button{font:inherit;cursor:pointer}
+          :focus-visible{outline:3px solid #9b86ea;outline-offset:2px}
+
+          /* Landing buttons swap labels from the first paint using the data-session hint on <html>. */
+          .cta-m{display:none}
+          html[data-session='1'] .cta-g{display:none}
+          html[data-session='1'] .cta-m{display:inline}
+          html[data-session='1'] .only-guest{display:none}
+
+          .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:12px 20px;border-radius:9px;border:1.5px solid var(--violet);font-weight:600;font-size:16px;line-height:1.2;text-decoration:none}
+          .btn-primary{background:var(--violet);color:#fff}
+          .btn-primary:hover{background:var(--violet-dark);border-color:var(--violet-dark)}
+          .btn-ghost{background:#fff;color:var(--violet)}
+          .btn-ghost:hover{background:var(--violet-soft)}
+
+          /* ---------- landing ---------- */
+          .lp{min-height:100vh;min-height:100dvh;display:flex;flex-direction:column}
+          .lp-nav{display:flex;align-items:center;justify-content:space-between;padding:18px clamp(18px,5vw,64px)}
+          .brand{display:inline-flex;align-items:center;gap:10px;font:700 21px var(--serif);color:var(--ink);text-decoration:none}
+          .brand-mark{width:28px;height:28px;border-radius:7px;background:var(--violet);display:inline-grid;place-items:center}
+          .brand-mark svg{display:block}
+          .lp-nav .btn{padding:8px 16px;font-size:15px}
+          .lp-hero{flex:1;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(28px,5vw,72px);align-items:center;padding:clamp(20px,5vw,56px) clamp(18px,5vw,64px) 64px;max-width:1240px;width:100%;margin:0 auto}
+          .lp-hero h1{font:600 clamp(32px,4.6vw,54px)/1.1 var(--serif);margin:0 0 18px;max-width:15ch}
+          .lp-lede{font-size:clamp(16px,1.6vw,19px);color:var(--muted);max-width:46ch;margin:0 0 28px}
+          .lp-cta{display:flex;gap:12px;flex-wrap:nowrap}
+          .lp-cta .btn{flex:0 0 auto}
+          .lp-note{margin:16px 0 0;color:var(--muted);font-size:14px}
+          .sample{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden;box-shadow:0 1px 0 rgba(28,32,56,.04)}
+          .sample-cap{padding:12px 16px;border-bottom:1px solid var(--line);font-size:14px;color:var(--muted)}
+          .sample table{width:100%;border-collapse:collapse;font-size:14.5px}
+          .sample th,.sample td{padding:11px 16px;text-align:left;vertical-align:top;border-bottom:1px solid var(--line)}
+          .sample tr:last-child th,.sample tr:last-child td{border-bottom:0}
+          .sample th{width:36%;font-weight:600;color:var(--muted);background:#fafaff}
+          .sample-foot{padding:10px 16px;border-top:1px solid var(--line);font-size:13px;color:var(--muted);background:#fafaff}
+          @media(max-width:860px){
+            .lp-hero{grid-template-columns:1fr;padding-top:12px}
+            .lp-hero h1{max-width:none}
+          }
+
+          /* ---------- app shell ---------- */
+          .auth-loading{min-height:100vh;min-height:100dvh;display:grid;place-items:center;color:var(--muted);font-size:14px;background:var(--bg)}
+          .app-top{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px clamp(16px,4vw,40px);background:var(--card);border-bottom:1px solid var(--line)}
+          .app-user{display:flex;align-items:center;gap:14px;min-width:0;font-size:14px;color:var(--muted)}
+          .app-user span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:46vw}
+          .link-btn{background:none;border:0;padding:0;color:var(--violet);font-weight:600;text-decoration:underline;text-underline-offset:3px}
+          .app-main{max-width:880px;margin:0 auto;padding:clamp(24px,5vw,56px) clamp(16px,4vw,40px)}
+          .app-main h1{font:600 clamp(26px,3.4vw,34px)/1.15 var(--serif);margin:0 0 10px}
+          .app-main p{color:var(--muted);max-width:60ch}
+          .empty-card{margin-top:28px;background:var(--card);border:1px dashed #c3c8d8;border-radius:12px;padding:28px;color:var(--muted)}
+          __EMPIRICX_EOF__
+          write 'src/app/icon.svg' <<'__EMPIRICX_EOF__'
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" xmlns:c2pa="http://c2pa.org/manifest"><rect width="32" height="32" rx="7" fill="#5b3fd0"/><path d="M8 9h16M8 16h10M8 23h16" stroke="#fff" stroke-width="3" stroke-linecap="round"/><metadata><c2pa:manifest>AAAWgmp1bWIAAAAeanVtZGMycGEAEQAQgAAAqgA4m3EDYzJwYQAAABZcanVtYgAAAEdqdW1kYzJtYQARABCAAACqADibcQN1cm46YzJwYToxOTNhZTIwZC00NmI4LTQ2NzEtOWUyYi1lMTk1NjI3YmNhZTYAAAADl2p1bWIAAAApanVtZGMyYXMAEQAQgAAAqgA4m3EDYzJwYS5hc3NlcnRpb25zAAAAALxqdW1iAAAARGp1bWRjYm9yABEAEIAAAKoAOJtxE2MycGEuaW5ncmVkaWVudC52MwAAAAAYYzJzaJBl7thb/1Rh05iK9Updgu8AAABwY2JvcqNpZGM6Zm9ybWF0bWltYWdlL3N2Zyt4bWxqaW5zdGFuY2VJRHgseG1wOmlpZDoxMGQxOWQ4Mi0zZjBhLTRiOTQtOTI2NC01MGI5YTViZWZiNDFscmVsYXRpb25zaGlwaHBhcmVudE9mAAAB4mp1bWIAAABBanVtZGNib3IAEQAQgAAAqgA4m3ETYzJwYS5hY3Rpb25zLnYyAAAAABhjMnNowVCILlRZhOtnRA81lN1okAAAAZljYm9yomdhY3Rpb25zgqJmYWN0aW9ua2MycGEub3BlbmVkanBhcmFtZXRlcnOha2luZ3JlZGllbnRzgaJjdXJseC1zZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmluZ3JlZGllbnQudjNkaGFzaFgg55PZJz10cIJFm7LQyl2KyzKERMdznJAY5dCTxZXHYzCkZmFjdGlvbngdY29tLmFudGhyb3BpYy5jbGF1ZGUucHJvdmlkZWRqcGFyYW1ldGVyc6F4H2NvbS5hbnRocm9waWMub3JpZ2luLWNvbmZpZGVuY2VndW5rbm93bmtkZXNjcmlwdGlvbnhmQ2xhdWRlIHByb3ZpZGVkIHRoaXMgZmlsZSBhdCB0aGUgcmVxdWVzdCBvZiBhIHVzZXIgYW5kIG1heSBoYXZlIGNyZWF0ZWQgb3IgbW9kaWZpZWQgdGhlIGZpbGUgY29udGVudHMubXNvZnR3YXJlQWdlbnShZG5hbWVmQ2xhdWRlcmFsbEFjdGlvbnNJbmNsdWRlZPUAAADIanVtYgAAAEBqdW1kY2JvcgARABCAAACqADibcRNjMnBhLmhhc2guZGF0YQAAAAAYYzJzaOjmzlrM6l98ChY3dhu0nw0AAACAY2JvcqVjYWxnZnNoYTI1NmNwYWRMAAAAAAAAAAAAAAAAZGhhc2hYION1kmd/CSLXp4q+vY+yTl3T1XQIXQ7ix5kVkRaXYNosZG5hbWVuanVtYmYgbWFuaWZlc3RqZXhjbHVzaW9uc4GiZXN0YXJ0GQEIZmxlbmd0aBkeBAAAAj5qdW1iAAAAJ2p1bWRjMmNsABEAEIAAAKoAOJtxA2MycGEuY2xhaW0udjIAAAACD2Nib3KlY2FsZ2ZzaGEyNTZpc2lnbmF0dXJleE1zZWxmI2p1bWJmPS9jMnBhL3VybjpjMnBhOjE5M2FlMjBkLTQ2YjgtNDY3MS05ZTJiLWUxOTU2MjdiY2FlNi9jMnBhLnNpZ25hdHVyZWppbnN0YW5jZUlEeCx4bXA6aWlkOjQ0ZmEwZTFlLWE1MmQtNDI5Zi1iZThlLTA3NTJhM2RhOTExNnJjcmVhdGVkX2Fzc2VydGlvbnODomN1cmx4LXNlbGYjanVtYmY9YzJwYS5hc3NlcnRpb25zL2MycGEuaW5ncmVkaWVudC52M2RoYXNoWCDnk9knPXRwgkWbstDKXYrLMoREx3OckBjl0JPFlcdjMKJjdXJseCpzZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmFjdGlvbnMudjJkaGFzaFggzKwCgBGjKAlw/I0g/UmcuQnxPg1wn/oBRdvFpf5BnkqiY3VybHgpc2VsZiNqdW1iZj1jMnBhLmFzc2VydGlvbnMvYzJwYS5oYXNoLmRhdGFkaGFzaFggBGXL4F44k5IhDyAQe3IKj69zv10d5BnpnExRB2jQdil0Y2xhaW1fZ2VuZXJhdG9yX2luZm+jZG5hbWVvQW50aHJvcGljIEZpbGVzZ3ZlcnNpb25lMS4wLjBrc3BlY1ZlcnNpb25lMi40LjAAABA4anVtYgAAAChqdW1kYzJjcwARABCAAACqADibcQNjMnBhLnNpZ25hdHVyZQAAABAIY2JvctKEWQISogEmGCFZAgowggIGMIIBjaADAgECAhRA5aAK7sI50L64g/oGQgU9Z1UTADAKBggqhkjOPQQDAzBJMRcwFQYDVQQKEw5BbnRocm9waWMsIFBCQzEuMCwGA1UEAxMlQW50aHJvcGljIENvbnRlbnQgQ3JlZGVudGlhbHMgUm9vdCBDQTAeFw0yNjA4MDcxODQzNTZaFw0yODA4MDYxOTQzNTZaMEQxFzAVBgNVBAoTDkFudGhyb3BpYywgUEJDMSkwJwYDVQQDEyBBbnRocm9waWMgQ2xhdWRlIENvbnRlbnQgU2lnbmluZzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABJh6CmvLUBgFFNU0vUKlOVtE6djd17L5SuwX0LemFisBM3dkd/3cyjxFA3Qo5S46fX0/ihY0VZ7mfb9KF703t5OjWDBWMA4GA1UdDwEB/wQEAwIHgDAVBgNVHSUEDjAMBgorBgEEAYPoXgIBMAwGA1UdEwEB/wQCMAAwHwYDVR0jBBgwFoAUzlHiBIFOZFsj+OPEz5o+nMHXXMIwCgYIKoZIzj0EAwMDZwAwZAIwMXMdFJ4BetLLVY7ORuE9noqbbAZOZn/aArXyTwFAZfKrPzxF2vPoJNf1+UCdg1XGAjBwX1zd9WGqYkqmL5SFqw1QySjr1zJfpJM9+1rdDwSPLMOPOjKuiXjoU/pUUeG9RwmhY3BhZFkNngAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPZYQLrtoTiqIpYJ1nYnacx2aG0SUwZNfoun3UVpZuU/MUd5Ky5nvqOTw7payOffZOU4nQ3l0CHhCURsjKozjmmyoP0=</c2pa:manifest></metadata></svg>
+          __EMPIRICX_EOF__
+          write 'src/app/layout.tsx' <<'__EMPIRICX_EOF__'
+          import type { Metadata, Viewport } from 'next';
+          import './globals.css';
+          import { SITE } from '@/lib/site';
+          import { SESSION_HINT_SCRIPT } from '@/lib/sessionHint';
+
+          // metadataBase lets Next turn every relative URL into an absolute https://empiricx.8p8.dev/... URL.
+          export const metadata: Metadata = {
+            metadataBase: new URL(SITE.url),
+            title: { default: SITE.title, template: '%s | EmpiricX' },
+            description: SITE.description,
+            applicationName: SITE.name,
+            openGraph: { type: 'website', siteName: SITE.name, title: SITE.title, description: SITE.description },
+            twitter: { card: 'summary', title: SITE.title, description: SITE.description },
+            robots: { index: true, follow: true },
+          };
+
+          export const viewport: Viewport = { width: 'device-width', initialScale: 1, themeColor: SITE.themeColor };
+
+          // AuthGate lives in /app/layout.tsx so the landing page can be public.
+          export default function RootLayout({ children }: { children: React.ReactNode }) {
+            return (
+              // suppressHydrationWarning: the hint script below sets data-session on <html> before React starts.
+              <html lang="en" suppressHydrationWarning>
+                <head><script dangerouslySetInnerHTML={{ __html: SESSION_HINT_SCRIPT }} /></head>
+                <body>{children}</body>
+              </html>
+            );
+          }
+          __EMPIRICX_EOF__
+          write 'src/app/page.tsx' <<'__EMPIRICX_EOF__'
+          import { AuthModalProvider, AuthTrigger } from '@/components/AuthModal';
+          import BrandMark from '@/components/BrandMark';
+
+          export default function Landing() {
+            return (
+              <AuthModalProvider>
+                <div className="lp">
+                  <header className="lp-nav">
+                    <a className="brand" href="/"><BrandMark />EmpiricX</a>
+                    <AuthTrigger mode="login" className="btn btn-ghost" signedInLabel="Open workspace">Log in</AuthTrigger>
+                  </header>
+
+                  <main className="lp-hero">
+                    <div>
+                      <h1>Read twenty papers without opening twenty PDFs.</h1>
+                      <p className="lp-lede">
+                        Upload your sources and get methodology, variables, findings and limitations side by side,
+                        then a synthesis of where the studies agree, conflict and leave gaps.
+                      </p>
+                      <div className="lp-cta">
+                        <AuthTrigger mode="register" className="btn btn-primary" signedInLabel="Open workspace">Start free</AuthTrigger>
+                        <AuthTrigger mode="login" className="btn btn-ghost" guestOnly>Log in</AuthTrigger>
+                      </div>
+                      <p className="lp-note">Works with PDF, Word and text files. Export to Excel, Word, CSV and LaTeX.</p>
+                    </div>
+
+                    <figure className="sample" style={{ margin: 0 }} aria-label="Illustrative example of one extracted paper">
+                      <figcaption className="sample-cap">What one paper becomes</figcaption>
+                      <table>
+                        <tbody>
+                          <tr><th scope="row">Author &amp; year</th><td>Okafor &amp; Lindqvist (2021)</td></tr>
+                          <tr><th scope="row">Methodology</th><td>Panel regression, 412 SMEs, 2014 to 2019</td></tr>
+                          <tr><th scope="row">Independent variable</th><td>Digital adoption index</td></tr>
+                          <tr><th scope="row">Dependent variable</th><td>Revenue growth</td></tr>
+                          <tr><th scope="row">Key finding</th><td>Adoption raises growth; the effect fades for firms under 10 staff</td></tr>
+                          <tr><th scope="row">Limitation</th><td>Adoption scores were self-reported</td></tr>
+                        </tbody>
+                      </table>
+                      <div className="sample-foot">Illustrative example, not a real study.</div>
+                    </figure>
+                  </main>
+                </div>
+              </AuthModalProvider>
+            );
+          }
+          __EMPIRICX_EOF__
+          write 'src/app/robots.ts' <<'__EMPIRICX_EOF__'
+          import type { MetadataRoute } from 'next';
+          import { SITE } from '@/lib/site';
+
+          export default function robots(): MetadataRoute.Robots {
+            return {
+              rules: [{ userAgent: '*', allow: '/', disallow: ['/app', '/api/', '/admin'] }],
+              sitemap: `${SITE.url}/sitemap.xml`,
+            };
+          }
+          __EMPIRICX_EOF__
+          write 'src/app/sitemap.ts' <<'__EMPIRICX_EOF__'
+          import type { MetadataRoute } from 'next';
+          import { SITE } from '@/lib/site';
+
+          export default function sitemap(): MetadataRoute.Sitemap {
+            return [{ url: SITE.url, changeFrequency: 'monthly', priority: 1 }];
+          }
+          __EMPIRICX_EOF__
+          write 'src/components/AuthGate.tsx' <<'__EMPIRICX_EOF__'
+          'use client';
+          // Guards /app. Signed-out visitors are sent to the landing page, where the sign-in pop-up lives (see AuthModal.tsx),
+          // and signing out always ends on the landing page.
+          import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+          import { setSessionHint } from '@/lib/sessionHint';
+
+          type Auth = { email: string; signOut: () => Promise<void> };
+          const AuthContext = createContext<Auth | null>(null);
+
+          export function useAuth(): Auth {
+            const ctx = useContext(AuthContext);
+            if (!ctx) throw new Error('useAuth must be used inside <AuthGate>');
+            return ctx;
+          }
+
+          type Status = 'loading' | 'out' | 'in';
+
+          export default function AuthGate({ children }: { children: React.ReactNode }) {
+            const [status, setStatus] = useState<Status>('loading');
+            const [email, setEmail] = useState('');
+            const [leaving, setLeaving] = useState(false);
+
+            useEffect(() => {
+              let active = true;
+              (async () => {
+                try {
+                  const res = await fetch('/api/auth/me', { cache: 'no-store' });
+                  if (!active) return;
+                  if (res.ok) {
+                    const data = (await res.json()) as { user: { email: string } };
+                    setEmail(data.user.email);
+                    setStatus('in');
+                  } else setStatus('out');
+                } catch {
+                  if (active) setStatus('out');
+                }
+              })();
+              return () => { active = false; };
+            }, []);
+
+            // No valid session (never signed in, or it expired): go to the landing page and open the pop-up there.
+            useEffect(() => {
+              if (status !== 'out') return;
+              setSessionHint(false); // the session is gone, so the landing page must not claim otherwise
+              window.location.replace('/?login=1');
+            }, [status]);
+
+            const signOut = useCallback(async () => {
+              setLeaving(true);
+              setSessionHint(false);
+              try { await fetch('/api/auth/logout', { method: 'POST' }); } catch { /* cookie is cleared server-side on success; ignore network errors */ }
+              window.location.replace('/'); // straight to the landing page, not back into /app
+            }, []);
+
+            if (status !== 'in' || leaving) return <div className="auth-loading">{leaving ? 'Signing out…' : 'Loading EmpiricX…'}</div>;
+            return <AuthContext.Provider value={{ email, signOut }}>{children}</AuthContext.Provider>;
+          }
+          __EMPIRICX_EOF__
+          write 'src/components/AuthModal.tsx' <<'__EMPIRICX_EOF__'
+          'use client';
+          // Landing-page sign in / sign up pop-up (same pattern as Hevalx and Crea8it Lab).
+          // <AuthModalProvider> wraps the landing page; <AuthTrigger> is any button that opens the pop-up.
+          import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+          import { createPortal } from 'react-dom';
+          import { useRouter } from 'next/navigation';
+          import { Eye, EyeOff, Lock, X } from 'lucide-react';
+          import { hasSessionHint, setSessionHint } from '@/lib/sessionHint';
+          import './auth.css';
+
+          export type AuthMode = 'login' | 'register';
+          type Ctx = { signedIn: boolean; open: (mode: AuthMode) => void };
+          const AuthModalCtx = createContext<Ctx | null>(null);
+
+          function useAuthModal(): Ctx {
+            const v = useContext(AuthModalCtx);
+            if (!v) throw new Error('AuthTrigger must be used inside <AuthModalProvider>');
+            return v;
+          }
+
+          export function AuthModalProvider({ children }: { children: ReactNode }) {
+            const router = useRouter();
+            const [signedIn, setSignedIn] = useState(false);
+            const [isOpen, setIsOpen] = useState(false);
+            const [mode, setMode] = useState<AuthMode>('login');
+            const returnFocusRef = useRef<HTMLElement | null>(null);
+
+            // One session check on arrival: signed-in visitors get "Open workspace" instead of a login pop-up.
+            // /?login=1 and /?signup=1 (sent by the app when a session is missing) open the pop-up straight away.
+            useEffect(() => {
+              let active = true;
+              const params = new URLSearchParams(window.location.search);
+              const want: AuthMode | null = params.has('signup') ? 'register' : params.has('login') ? 'login' : null;
+              if (want) window.history.replaceState(null, '', window.location.pathname + window.location.hash);
+              (async () => {
+                let ok = false;
+                try { ok = (await fetch('/api/auth/me', { cache: 'no-store' })).ok; } catch { /* treat as signed out */ }
+                if (!active) return;
+                setSignedIn(ok);
+                setSessionHint(ok); // keep the first-paint hint in step with the real session
+                if (want && !ok) { setMode(want); setIsOpen(true); }
+              })();
+              return () => { active = false; };
+            }, []);
+
+            const open = useCallback((m: AuthMode) => {
+              if (signedIn || hasSessionHint()) { router.push('/app'); return; }
+              returnFocusRef.current = document.activeElement as HTMLElement | null;
+              setMode(m);
+              setIsOpen(true);
+            }, [signedIn, router]);
+
+            const close = useCallback(() => setIsOpen(false), []);
+
+            return (
+              <AuthModalCtx.Provider value={{ signedIn, open }}>
+                {children}
+                {isOpen && <Modal mode={mode} setMode={setMode} onClose={close} returnFocus={returnFocusRef} onDone={() => { setSessionHint(true); router.push('/app'); }} />}
+              </AuthModalCtx.Provider>
+            );
+          }
+
+          // Both labels are in the page; CSS shows one from the first paint, using the data-session hint on <html>.
+          // guestOnly hides the whole button for signed-in visitors (e.g. a second "Log in" button).
+          export function AuthTrigger({ mode = 'login', className, children, signedInLabel, guestOnly }: {
+            mode?: AuthMode; className?: string; children: ReactNode; signedInLabel?: string; guestOnly?: boolean;
+          }) {
+            const { open } = useAuthModal();
+            return (
+              <button type="button" className={`${className ?? ''}${guestOnly ? ' only-guest' : ''}`} onClick={() => open(mode)}>
+                <span className="cta-g">{children}</span>
+                {signedInLabel ? <span className="cta-m">{signedInLabel}</span> : null}
+              </button>
+            );
+          }
+
+          function Modal({ mode, setMode, onClose, returnFocus, onDone }: {
+            mode: AuthMode; setMode: (m: AuthMode) => void; onClose: () => void;
+            returnFocus: React.MutableRefObject<HTMLElement | null>; onDone: () => void;
+          }) {
+            const ref = useRef<HTMLDivElement>(null);
+            const register = mode === 'register';
+
+            // Esc closes, Tab stays inside the dialog, page scroll is locked, focus returns to the button that opened it.
+            useEffect(() => {
+              const onKey = (e: KeyboardEvent) => {
+                if (e.key === 'Escape') { onClose(); return; }
+                if (e.key !== 'Tab') return;
+                const f = Array.from(ref.current?.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled])') ?? []);
+                if (!f.length) return;
+                const first = f[0], last = f[f.length - 1];
+                if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+                else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+              };
+              requestAnimationFrame(() => ref.current?.querySelector<HTMLElement>('input')?.focus());
+              document.addEventListener('keydown', onKey);
+              const prev = document.body.style.overflow;
+              document.body.style.overflow = 'hidden';
+              const back = returnFocus.current;
+              return () => { document.removeEventListener('keydown', onKey); document.body.style.overflow = prev; back?.focus(); };
+            }, [onClose, returnFocus]);
+
+            const title = register ? 'Create your account' : 'Welcome back';
+            return createPortal(
+              <div className="am-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+                <div className="am-modal" ref={ref} role="dialog" aria-modal="true" aria-label={title}>
+                  <div className="am-head">
+                    <span className="am-ico"><Lock size={17} /></span>
+                    <b>{title}</b>
+                    <button type="button" className="am-close" aria-label="Close" onClick={onClose}><X size={18} /></button>
+                  </div>
+                  <div className="am-body">
+                    <p className="am-intro">{register ? 'Sign up with your email to start analysing your papers.' : 'Sign in to your research workspace.'}</p>
+                    <Form key={mode} register={register} onDone={onDone} />
+                    <div className="am-switch">
+                      {register ? 'Already have an account? ' : 'New to EmpiricX? '}
+                      <button type="button" onClick={() => setMode(register ? 'login' : 'register')}>{register ? 'Sign in' : 'Create an account'}</button>
+                    </div>
+                  </div>
+                </div>
+              </div>,
+              document.body,
+            );
+          }
+
+          function Form({ register, onDone }: { register: boolean; onDone: () => void }) {
+            const [email, setEmail] = useState('');
+            const [password, setPassword] = useState('');
+            const [confirm, setConfirm] = useState('');
+            const [show, setShow] = useState(false);
+            const [error, setError] = useState('');
+            const [busy, setBusy] = useState(false);
+
+            async function submit(e: React.FormEvent) {
+              e.preventDefault();
+              setError('');
+              if (register && password !== confirm) { setError('The two passwords do not match.'); return; }
+              setBusy(true);
+              try {
+                const res = await fetch(register ? '/api/auth/register' : '/api/auth/login', {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ email, password }),
+                });
+                const data = (await res.json().catch(() => ({}))) as { user?: { email: string }; error?: string };
+                if (!res.ok || !data.user) { setError(data.error ?? 'Something went wrong. Please try again.'); setBusy(false); return; }
+                onDone(); // keep the button busy while /app loads
+              } catch {
+                setError('Could not reach the server. Check your connection and try again.');
+                setBusy(false);
+              }
+            }
+
+            return (
+              <form onSubmit={submit}>
+                {error && <div className="am-error" role="alert">{error}</div>}
+                <label className="am-field"><span>Email</span>
+                  <input type="email" required autoComplete="username" inputMode="email" autoCapitalize="none" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@university.edu" />
+                </label>
+                <label className="am-field"><span>Password</span>
+                  <div className="am-pw">
+                    <input type={show ? 'text' : 'password'} required minLength={register ? 8 : undefined} maxLength={128} autoComplete={register ? 'new-password' : 'current-password'} value={password} onChange={(e) => setPassword(e.target.value)} placeholder={register ? 'At least 8 characters' : 'Your password'} />
+                    <button type="button" aria-label={show ? 'Hide password' : 'Show password'} onClick={() => setShow((v) => !v)}>{show ? <EyeOff size={18} /> : <Eye size={18} />}</button>
+                  </div>
+                </label>
+                {register && (
+                  <label className="am-field"><span>Confirm password</span>
+                    <input type={show ? 'text' : 'password'} required maxLength={128} autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} placeholder="Repeat your password" />
+                  </label>
+                )}
+                <button className="am-submit" type="submit" disabled={busy}>{busy ? 'Please wait…' : register ? 'Create account' : 'Sign in'}</button>
+              </form>
+            );
+          }
+          __EMPIRICX_EOF__
+          write 'src/components/BrandMark.tsx' <<'__EMPIRICX_EOF__'
+          export default function BrandMark() {
+            return (
+              <span className="brand-mark" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                  <path d="M2 3h12M2 8h8M2 13h12" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" />
+                </svg>
+              </span>
+            );
+          }
+          __EMPIRICX_EOF__
+          write 'src/components/auth.css' <<'__EMPIRICX_EOF__'
+          /* Landing-page sign in / sign up pop-up. Rendered in <body>, so it carries its own tokens. */
+          .am-backdrop{position:fixed;inset:0;z-index:100;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(28,32,56,.45);backdrop-filter:blur(2px);-webkit-backdrop-filter:blur(2px);font:400 15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#1c2038}
+          .am-modal{width:100%;max-width:420px;max-height:92vh;max-height:92dvh;overflow-y:auto;background:#fff;border:1px solid #dfe2ec;border-radius:14px;box-shadow:0 18px 48px rgba(28,32,56,.22);animation:am-up .18s ease}
+          @keyframes am-up{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+          .am-head{position:sticky;top:0;display:flex;align-items:center;gap:12px;padding:16px;background:#fff;border-bottom:1px solid #dfe2ec}
+          .am-ico{width:34px;height:34px;border-radius:9px;display:grid;place-items:center;background:#ece8fb;color:#5b3fd0;flex:none}
+          .am-head b{flex:1;font:600 18px "Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif}
+          .am-close{background:none;border:0;padding:6px;margin:-6px;border-radius:8px;color:#5a6079;display:grid;place-items:center}
+          .am-close:hover{background:#f0f1f6;color:#1c2038}
+          .am-body{padding:18px 16px 20px}
+          .am-intro{margin:0 0 18px;color:#5a6079;font-size:14px}
+          .am-field{display:block;margin:0 0 14px}
+          .am-field>span{display:block;font-size:13px;font-weight:600;margin-bottom:6px}
+          .am-field input{width:100%;border:1.5px solid #cdd1df;border-radius:8px;background:#fff;color:#1c2038;padding:12px;font:inherit;font-size:16px;outline:none}
+          .am-field input:focus{border-color:#5b3fd0;box-shadow:0 0 0 3px rgba(91,63,208,.18)}
+          .am-pw{position:relative}
+          .am-pw input{padding-right:46px}
+          .am-pw button{position:absolute;right:4px;top:50%;transform:translateY(-50%);border:0;background:transparent;color:#5a6079;width:38px;height:38px;display:grid;place-items:center}
+          .am-error{background:#fdeceb;border:1px solid #f3c9c6;color:#b3261e;border-radius:8px;padding:10px 12px;font-size:13px;margin-bottom:14px}
+          .am-submit{width:100%;border:0;background:#5b3fd0;color:#fff;border-radius:9px;padding:13px 14px;font-size:16px;font-weight:600}
+          .am-submit:hover{background:#4630ab}
+          .am-submit:disabled{opacity:.65;cursor:default}
+          .am-switch{margin-top:16px;text-align:center;color:#5a6079;font-size:14px}
+          .am-switch button{border:0;background:none;color:#5b3fd0;font-weight:600;padding:0;text-decoration:underline;text-underline-offset:3px}
+          .am-modal :focus-visible{outline:3px solid #9b86ea;outline-offset:2px}
+          @media (prefers-reduced-motion:reduce){.am-modal{animation:none}}
+          __EMPIRICX_EOF__
+          write 'src/lib/auth.ts' <<'__EMPIRICX_EOF__'
+          import { NextResponse } from 'next/server';
+          import type { AppEnv } from './cloudflare';
+
+          export const SESSION_COOKIE = 'ex_session';
+          const SESSION_DAYS = 30;
+          // Cloudflare Workers rejects PBKDF2 above 100,000 iterations.
+          const PBKDF2_ITERATIONS = 100_000;
+          const MAX_FAILS = 5;
+          const THROTTLE_WINDOW_MS = 15 * 60 * 1000;
+
+          export type SessionUser = { id: string; email: string };
+
+          const enc = new TextEncoder();
+
+          function toB64(bytes: Uint8Array): string {
+            let s = '';
+            bytes.forEach((b) => (s += String.fromCharCode(b)));
+            return btoa(s);
+          }
+          function fromB64(s: string): Uint8Array<ArrayBuffer> {
+            return Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+          }
+          function toB64Url(bytes: Uint8Array): string {
+            return toB64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+          }
+          async function sha256Hex(text: string): Promise<string> {
+            const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(text)));
+            return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
+          }
+
+          /* ---------- input checks ---------- */
+
+          export function normalizeEmail(value: unknown): string | null {
+            if (typeof value !== 'string') return null;
+            const email = value.trim().toLowerCase();
+            if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null;
+            return email;
+          }
+
+          export function passwordProblem(password: string): string | null {
+            if (password.length < 8) return 'Use at least 8 characters for your password.';
+            if (password.length > 128) return 'Password is too long (128 characters max).';
+            return null;
+          }
+
+          /* ---------- password hashing (PBKDF2-SHA256, per-user random salt) ---------- */
+
+          async function derive(password: string, salt: Uint8Array<ArrayBuffer>, iterations: number) {
+            const key = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
+            const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations }, key, 256);
+            return new Uint8Array(bits);
+          }
+
+          export async function hashPassword(password: string): Promise<string> {
+            const salt = crypto.getRandomValues(new Uint8Array(16));
+            const hash = await derive(password, salt, PBKDF2_ITERATIONS);
+            return `pbkdf2$${PBKDF2_ITERATIONS}$${toB64(salt)}$${toB64(hash)}`;
+          }
+
+          const DUMMY_SALT = new Uint8Array(16);
+
+          /** Pass null when the account does not exist: the same work is done so timing doesn't reveal it. */
+          export async function verifyPassword(password: string, stored: string | null): Promise<boolean> {
+            if (!stored) {
+              await derive(password, DUMMY_SALT, PBKDF2_ITERATIONS);
+              return false;
+            }
+            const [scheme, iterStr, saltB64, hashB64] = stored.split('$');
+            const iterations = Number(iterStr);
+            if (scheme !== 'pbkdf2' || !Number.isInteger(iterations) || iterations > PBKDF2_ITERATIONS || !saltB64 || !hashB64) return false;
+            const expected = fromB64(hashB64);
+            const actual = await derive(password, fromB64(saltB64), iterations);
+            if (expected.length !== actual.length) return false;
+            let diff = 0;
+            for (let i = 0; i < expected.length; i++) diff |= expected[i] ^ actual[i];
+            return diff === 0;
+          }
+
+          /* ---------- sessions ---------- */
+
+          export async function createSession(env: AppEnv, userId: string) {
+            const token = toB64Url(crypto.getRandomValues(new Uint8Array(32)));
+            const expires = new Date(Date.now() + SESSION_DAYS * 86_400_000);
+            await env.DB.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)')
+              .bind(await sha256Hex(token), userId, expires.toISOString())
+              .run();
+            // tidy up expired sessions whenever a new one is created
+            await env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(new Date().toISOString()).run();
+            return { token, expires };
+          }
+
+          function readToken(request: Request): string | null {
+            const header = request.headers.get('cookie');
+            if (!header) return null;
+            for (const part of header.split(';')) {
+              const i = part.indexOf('=');
+              if (i > -1 && part.slice(0, i).trim() === SESSION_COOKIE) return part.slice(i + 1).trim() || null;
+            }
+            return null;
+          }
+
+          const isHttps = (request: Request) => new URL(request.url).protocol === 'https:';
+
+          export function sessionCookie(request: Request, token: string, expires: Date): string {
+            return `${SESSION_COOKIE}=${token}; Path=/; Expires=${expires.toUTCString()}; HttpOnly; SameSite=Lax${isHttps(request) ? '; Secure' : ''}`;
+          }
+          export function clearedCookie(request: Request): string {
+            return `${SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${isHttps(request) ? '; Secure' : ''}`;
+          }
+
+          export async function getSessionUser(request: Request, env: AppEnv): Promise<SessionUser | null> {
+            const token = readToken(request);
+            if (!token) return null;
+            return env.DB.prepare(
+              `SELECT users.id AS id, users.email AS email
+                 FROM sessions JOIN users ON users.id = sessions.user_id
+                WHERE sessions.token_hash = ? AND sessions.expires_at > ?`
+            )
+              .bind(await sha256Hex(token), new Date().toISOString())
+              .first<SessionUser>();
+          }
+
+          export async function requireUser(request: Request, env: AppEnv): Promise<SessionUser> {
+            const user = await getSessionUser(request, env);
+            if (!user) throw new Error('UNAUTHENTICATED');
+            return user;
+          }
+
+          export async function destroySession(request: Request, env: AppEnv) {
+            const token = readToken(request);
+            if (!token) return;
+            await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(await sha256Hex(token)).run();
+          }
+
+          /* ---------- login throttling (per email + IP) ---------- */
+
+          export const throttleKey = (request: Request, email: string) =>
+            `${email}|${request.headers.get('cf-connecting-ip') ?? 'unknown'}`;
+
+          export async function isThrottled(env: AppEnv, key: string): Promise<boolean> {
+            const row = await env.DB.prepare('SELECT failures, window_start FROM login_attempts WHERE key = ?')
+              .bind(key)
+              .first<{ failures: number; window_start: string }>();
+            if (!row) return false;
+            if (Date.now() - Date.parse(row.window_start) > THROTTLE_WINDOW_MS) return false;
+            return row.failures >= MAX_FAILS;
+          }
+
+          export async function recordFailure(env: AppEnv, key: string) {
+            const now = new Date().toISOString();
+            const cutoff = new Date(Date.now() - THROTTLE_WINDOW_MS).toISOString();
+            await env.DB.prepare(
+              `INSERT INTO login_attempts (key, failures, window_start) VALUES (?, 1, ?)
+               ON CONFLICT(key) DO UPDATE SET
+                 failures = CASE WHEN window_start < ? THEN 1 ELSE failures + 1 END,
+                 window_start = CASE WHEN window_start < ? THEN ? ELSE window_start END`
+            )
+              .bind(key, now, cutoff, cutoff, now)
+              .run();
+          }
+
+          export async function clearFailures(env: AppEnv, key: string) {
+            await env.DB.prepare('DELETE FROM login_attempts WHERE key = ?').bind(key).run();
+          }
+
+          /* ---------- request guards + error mapping ---------- */
+
+          /** Browsers always send Origin on cross-site writes; reject any that isn't this site. */
+          export function assertSameOrigin(request: Request) {
+            const origin = request.headers.get('origin');
+            if (!origin) return;
+            let host = '';
+            try {
+              host = new URL(origin).host;
+            } catch {
+              throw new Error('FORBIDDEN');
+            }
+            if (host !== new URL(request.url).host) throw new Error('FORBIDDEN');
+          }
+
+          export function fail(message: string, status: number) {
+            return NextResponse.json({ error: message }, { status });
+          }
+
+          export function errorResponse(error: unknown) {
+            const code = error instanceof Error ? error.message : '';
+            if (code === 'UNAUTHENTICATED') return fail('UNAUTHENTICATED', 401);
+            if (code === 'FORBIDDEN') return fail('FORBIDDEN', 403);
+            console.error('EmpiricX API error:', error);
+            return fail('Something went wrong on the server. Please try again.', 500);
+          }
+          __EMPIRICX_EOF__
+          write 'src/lib/cloudflare.ts' <<'__EMPIRICX_EOF__'
+          import { getCloudflareContext } from '@opennextjs/cloudflare';
+
+          export interface D1Result<T = unknown> {
+            results?: T[];
+            success: boolean;
+            meta?: { changes?: number };
+          }
+
+          export interface D1Statement {
+            bind(...values: unknown[]): D1Statement;
+            first<T = unknown>(columnName?: string): Promise<T | null>;
+            all<T = unknown>(): Promise<D1Result<T>>;
+            run<T = unknown>(): Promise<D1Result<T>>;
+          }
+
+          export interface D1Database {
+            prepare(query: string): D1Statement;
+            batch(statements: D1Statement[]): Promise<D1Result[]>;
+          }
+
+          export interface AppEnv {
+            DB: D1Database;
+            // Worker secrets (set in Cloudflare, never committed). Added as each feature ships.
+            OPENAI_API_KEY?: string;
+            FLUTTERWAVE_SECRET_KEY?: string;
+            FLUTTERWAVE_SECRET_HASH?: string;
+            // Who may open /admin: comma-separated emails.
+            ADMIN_EMAILS?: string;
+            RESEND_API_KEY?: string;
+            EMAIL_FROM?: string;
+            EMAIL_FROM_NAME?: string;
+          }
+
+          export function getAppEnv(): AppEnv {
+            const { env } = getCloudflareContext();
+            return env as unknown as AppEnv;
+          }
+          __EMPIRICX_EOF__
+          write 'src/lib/events.ts' <<'__EMPIRICX_EOF__'
+          import type { AppEnv } from './cloudflare';
+
+          /** The only things worth logging, because no other table records them. */
+          export type EventName = 'login';
+
+          /**
+           * Records one event. It can never throw: a logging problem must not break signing in or any other action.
+           * Keep `detail` short and free of personal data.
+           */
+          export async function track(env: AppEnv, userId: string, name: EventName, detail?: string): Promise<void> {
+            try {
+              await env.DB.prepare('INSERT INTO events (user_id, name, detail, created_at) VALUES (?, ?, ?, ?)')
+                .bind(userId, name, detail ? detail.slice(0, 120) : null, new Date().toISOString())
+                .run();
+              if (Math.random() < 0.01) {
+                // housekeeping: keep a year of history
+                await env.DB.prepare('DELETE FROM events WHERE created_at < ?')
+                  .bind(new Date(Date.now() - 365 * 86_400_000).toISOString())
+                  .run();
+              }
+            } catch (error) {
+              console.error('EmpiricX event not recorded:', error instanceof Error ? error.message : error);
+            }
+          }
+          __EMPIRICX_EOF__
+          write 'src/lib/ratelimit.ts' <<'__EMPIRICX_EOF__'
+          import type { AppEnv } from './cloudflare';
+
+          export const clientIp = (request: Request) => request.headers.get('cf-connecting-ip') ?? 'unknown';
+
+          /** Counts one hit and returns true while the caller is still under the limit (fixed window). */
+          export async function rateLimit(env: AppEnv, key: string, max: number, windowMs: number): Promise<boolean> {
+            const now = new Date().toISOString();
+            const cutoff = new Date(Date.now() - windowMs).toISOString();
+            const row = await env.DB.prepare(
+              `INSERT INTO rate_limits (key, hits, window_start) VALUES (?, 1, ?)
+               ON CONFLICT(key) DO UPDATE SET
+                 hits = CASE WHEN window_start < ? THEN 1 ELSE hits + 1 END,
+                 window_start = CASE WHEN window_start < ? THEN ? ELSE window_start END
+               RETURNING hits`
+            )
+              .bind(key, now, cutoff, cutoff, now)
+              .first<{ hits: number }>();
+            if (Math.random() < 0.02) {
+              await env.DB.prepare('DELETE FROM rate_limits WHERE window_start < ?')
+                .bind(new Date(Date.now() - 2 * 86_400_000).toISOString())
+                .run();
+            }
+            return (row?.hits ?? 1) <= max;
+          }
+          __EMPIRICX_EOF__
+          write 'src/lib/sessionHint.ts' <<'__EMPIRICX_EOF__'
+          // A tiny "this browser has a signed-in session" hint, so the landing page shows the right buttons on the very
+          // first paint instead of flashing "Start free / Log in" and then switching to "Open workspace".
+          // It is only a UI hint: the real session check still runs afterwards and corrects it. It grants nothing.
+          const KEY = 'ex-session';
+
+          export function setSessionHint(on: boolean) {
+            try { if (on) localStorage.setItem(KEY, '1'); else localStorage.removeItem(KEY); } catch { /* storage blocked: fine */ }
+            try { if (on) document.documentElement.dataset.session = '1'; else delete document.documentElement.dataset.session; } catch { /* no document */ }
+          }
+
+          export function hasSessionHint(): boolean {
+            try { return localStorage.getItem(KEY) === '1'; } catch { return false; }
+          }
+
+          // Runs in <head> before first paint (see app/layout.tsx). Keep it tiny and dependency-free.
+          export const SESSION_HINT_SCRIPT =
+            "try{if(localStorage.getItem('ex-session')==='1')document.documentElement.dataset.session='1'}catch(e){}";
+          __EMPIRICX_EOF__
+          write 'src/lib/site.ts' <<'__EMPIRICX_EOF__'
+          // Single source of truth for everything search engines and social apps read about EmpiricX.
+          export const SITE = {
+            url: 'https://empiricx.8p8.dev',
+            name: 'EmpiricX',
+            title: 'EmpiricX: Research Paper Analysis & Literature Synthesis',
+            description:
+              'Upload academic papers and get methodology, variables, findings and limitations in one comparable table, then a synthesis of agreements, conflicts and gaps.',
+            themeColor: '#ffffff',
+          } as const;
+          __EMPIRICX_EOF__
+
+      - name: Set the D1 database ID
+        if: ${{ inputs.database_id != '' }}
+        env:
+          DB_ID: ${{ inputs.database_id }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$DB_ID" | grep -Eq '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'; then
+            echo "::error::That does not look like a D1 database ID. It should look like 2cfb25bf-2e6a-41c3-b800-6d297d534a7b"
+            exit 1
+          fi
+          sed -i "s/REPLACE_WITH_YOUR_EMPIRICX_D1_DATABASE_ID/$DB_ID/" wrangler.jsonc
+          grep -n "database_id" wrangler.jsonc
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies (this also creates package-lock.json)
+        run: npm install --no-audit --no-fund
+
+      - name: Type check
+        run: npm run lint
+
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Nothing to commit: the repo already matches."
+          else
+            git commit -m "Bootstrap EmpiricX v2: foundation and email/password auth"
+            git push
+          fi
+          echo "Done. Files in the repo now:"
+          git ls-files
