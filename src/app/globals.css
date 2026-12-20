@@ -1,0 +1,62 @@
+:root{
+  --bg:#f6f7fb; --card:#ffffff; --ink:#1c2038; --muted:#5a6079; --line:#dfe2ec;
+  --violet:#5b3fd0; --violet-dark:#4630ab; --violet-soft:#ece8fb; --gold:#b07d12;
+  --danger:#b3261e; --danger-soft:#fdeceb; --ok:#1f6f4a; --ok-soft:#e5f4ec;
+  --serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+html{color-scheme:light;-webkit-text-size-adjust:100%}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 var(--sans);-webkit-font-smoothing:antialiased}
+a{color:var(--violet)}
+button{font:inherit;cursor:pointer}
+:focus-visible{outline:3px solid #9b86ea;outline-offset:2px}
+
+/* Landing buttons swap labels from the first paint using the data-session hint on <html>. */
+.cta-m{display:none}
+html[data-session='1'] .cta-g{display:none}
+html[data-session='1'] .cta-m{display:inline}
+html[data-session='1'] .only-guest{display:none}
+
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:12px 20px;border-radius:9px;border:1.5px solid var(--violet);font-weight:600;font-size:16px;line-height:1.2;text-decoration:none}
+.btn-primary{background:var(--violet);color:#fff}
+.btn-primary:hover{background:var(--violet-dark);border-color:var(--violet-dark)}
+.btn-ghost{background:#fff;color:var(--violet)}
+.btn-ghost:hover{background:var(--violet-soft)}
+
+/* ---------- landing ---------- */
+.lp{min-height:100vh;min-height:100dvh;display:flex;flex-direction:column}
+.lp-nav{display:flex;align-items:center;justify-content:space-between;padding:18px clamp(18px,5vw,64px)}
+.brand{display:inline-flex;align-items:center;gap:10px;font:700 21px var(--serif);color:var(--ink);text-decoration:none}
+.brand-mark{width:28px;height:28px;border-radius:7px;background:var(--violet);display:inline-grid;place-items:center}
+.brand-mark svg{display:block}
+.lp-nav .btn{padding:8px 16px;font-size:15px}
+.lp-hero{flex:1;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(28px,5vw,72px);align-items:center;padding:clamp(20px,5vw,56px) clamp(18px,5vw,64px) 64px;max-width:1240px;width:100%;margin:0 auto}
+.lp-hero h1{font:600 clamp(32px,4.6vw,54px)/1.1 var(--serif);margin:0 0 18px;max-width:15ch}
+.lp-lede{font-size:clamp(16px,1.6vw,19px);color:var(--muted);max-width:46ch;margin:0 0 28px}
+.lp-cta{display:flex;gap:12px;flex-wrap:nowrap}
+.lp-cta .btn{flex:0 0 auto}
+.lp-note{margin:16px 0 0;color:var(--muted);font-size:14px}
+.sample{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden;box-shadow:0 1px 0 rgba(28,32,56,.04)}
+.sample-cap{padding:12px 16px;border-bottom:1px solid var(--line);font-size:14px;color:var(--muted)}
+.sample table{width:100%;border-collapse:collapse;font-size:14.5px}
+.sample th,.sample td{padding:11px 16px;text-align:left;vertical-align:top;border-bottom:1px solid var(--line)}
+.sample tr:last-child th,.sample tr:last-child td{border-bottom:0}
+.sample th{width:36%;font-weight:600;color:var(--muted);background:#fafaff}
+.sample-foot{padding:10px 16px;border-top:1px solid var(--line);font-size:13px;color:var(--muted);background:#fafaff}
+@media(max-width:860px){
+  .lp-hero{grid-template-columns:1fr;padding-top:12px}
+  .lp-hero h1{max-width:none}
+}
+
+/* ---------- app shell ---------- */
+.auth-loading{min-height:100vh;min-height:100dvh;display:grid;place-items:center;color:var(--muted);font-size:14px;background:var(--bg)}
+.app-top{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px clamp(16px,4vw,40px);background:var(--card);border-bottom:1px solid var(--line)}
+.app-user{display:flex;align-items:center;gap:14px;min-width:0;font-size:14px;color:var(--muted)}
+.app-user span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:46vw}
+.link-btn{background:none;border:0;padding:0;color:var(--violet);font-weight:600;text-decoration:underline;text-underline-offset:3px}
+.app-main{max-width:880px;margin:0 auto;padding:clamp(24px,5vw,56px) clamp(16px,4vw,40px)}
+.app-main h1{font:600 clamp(26px,3.4vw,34px)/1.15 var(--serif);margin:0 0 10px}
+.app-main p{color:var(--muted);max-width:60ch}
+.empty-card{margin-top:28px;background:var(--card);border:1px dashed #c3c8d8;border-radius:12px;padding:28px;color:var(--muted)}

@@ -1,0 +1,29 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "empiricx",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2026-11-27",
+  "compatibility_flags": ["nodejs_compat"],
+  // Serve only from empiricx.8p8.dev so Google never sees a duplicate copy on *.workers.dev.
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  "routes": [
+    { "pattern": "empiricx.8p8.dev", "custom_domain": true }
+  ],
+  // EmpiricX has its OWN D1 database (not shared with Hevalx or Cooked).
+  // Create it once (Cloudflare dashboard > Storage & Databases > D1 > Create, name: empiricx-db)
+  // and paste its Database ID below.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "empiricx-db",
+      "database_id": "REPLACE_WITH_YOUR_EMPIRICX_D1_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "observability": { "enabled": true }
+}

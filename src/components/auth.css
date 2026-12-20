@@ -1,0 +1,26 @@
+/* Landing-page sign in / sign up pop-up. Rendered in <body>, so it carries its own tokens. */
+.am-backdrop{position:fixed;inset:0;z-index:100;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(28,32,56,.45);backdrop-filter:blur(2px);-webkit-backdrop-filter:blur(2px);font:400 15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#1c2038}
+.am-modal{width:100%;max-width:420px;max-height:92vh;max-height:92dvh;overflow-y:auto;background:#fff;border:1px solid #dfe2ec;border-radius:14px;box-shadow:0 18px 48px rgba(28,32,56,.22);animation:am-up .18s ease}
+@keyframes am-up{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.am-head{position:sticky;top:0;display:flex;align-items:center;gap:12px;padding:16px;background:#fff;border-bottom:1px solid #dfe2ec}
+.am-ico{width:34px;height:34px;border-radius:9px;display:grid;place-items:center;background:#ece8fb;color:#5b3fd0;flex:none}
+.am-head b{flex:1;font:600 18px "Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif}
+.am-close{background:none;border:0;padding:6px;margin:-6px;border-radius:8px;color:#5a6079;display:grid;place-items:center}
+.am-close:hover{background:#f0f1f6;color:#1c2038}
+.am-body{padding:18px 16px 20px}
+.am-intro{margin:0 0 18px;color:#5a6079;font-size:14px}
+.am-field{display:block;margin:0 0 14px}
+.am-field>span{display:block;font-size:13px;font-weight:600;margin-bottom:6px}
+.am-field input{width:100%;border:1.5px solid #cdd1df;border-radius:8px;background:#fff;color:#1c2038;padding:12px;font:inherit;font-size:16px;outline:none}
+.am-field input:focus{border-color:#5b3fd0;box-shadow:0 0 0 3px rgba(91,63,208,.18)}
+.am-pw{position:relative}
+.am-pw input{padding-right:46px}
+.am-pw button{position:absolute;right:4px;top:50%;transform:translateY(-50%);border:0;background:transparent;color:#5a6079;width:38px;height:38px;display:grid;place-items:center}
+.am-error{background:#fdeceb;border:1px solid #f3c9c6;color:#b3261e;border-radius:8px;padding:10px 12px;font-size:13px;margin-bottom:14px}
+.am-submit{width:100%;border:0;background:#5b3fd0;color:#fff;border-radius:9px;padding:13px 14px;font-size:16px;font-weight:600}
+.am-submit:hover{background:#4630ab}
+.am-submit:disabled{opacity:.65;cursor:default}
+.am-switch{margin-top:16px;text-align:center;color:#5a6079;font-size:14px}
+.am-switch button{border:0;background:none;color:#5b3fd0;font-weight:600;padding:0;text-decoration:underline;text-underline-offset:3px}
+.am-modal :focus-visible{outline:3px solid #9b86ea;outline-offset:2px}
+@media (prefers-reduced-motion:reduce){.am-modal{animation:none}}
